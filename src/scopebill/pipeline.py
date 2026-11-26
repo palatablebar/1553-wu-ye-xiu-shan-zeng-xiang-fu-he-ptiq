@@ -7,6 +7,7 @@ from .approval_dates import service as cohort_service
 from .scope_load import service as feature_service
 from .change_scorecard import service as model_service
 from .addendum_replay import service as calibration_service
+from .addendum_replay import scorecard as scorecard_service
 from .building_portfolio import service as monitor_service
 from .survey_budget import service as dispatch_service
 from .price_evidence import service as audit_service
@@ -96,26 +97,32 @@ def worksheet(documents, as_of):
 
 def calibrate_cell(source, oversight):
     frame = oversight.fingerprint
-    parameters = model_service.fit_model(source.train,frame)
-    verified = calibration_service.prepare_verification(model_service.predict(parameters,source.calibration,frame))
+    parameters = model_service.fit_model(source.train, frame)
+    calibration_raw = model_service.predict(parameters, source.calibration, frame)
+    global_verification = calibration_service.prepare_verification(calibration_raw)
+    # 两版评分共用同一 PAV 模型与同一批签单；选版只看回放窗内的成熟实绩。
+    replay_raw = model_service.predict(parameters, source.replay, frame)
+    decision = scorecard_service.decide_scorecard(calibration_raw, replay_raw)
     output = []
-    for label, slice_ in (('replay',source.replay),('live',source.live)):
-        forecasts = model_service.predict(parameters,slice_,frame)
-        output.append((forecasts,calibration_service.validate_predictions(forecasts,verified)))
-    return parameters,verified,output
+    for label, slice_ in (('replay', source.replay), ('live', source.live)):
+        forecasts = model_service.predict(parameters, slice_, frame)
+        output.append((forecasts, scorecard_service.assess_with_decision(
+            forecasts, global_verification, decision)))
+    return parameters, global_verification, decision, output
 
 
 def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     intake, windows, state = worksheet(documents,as_of)
     features = feature_service.transform_windows(windows,state)
-    kernel, fitted_calibration, (recent, shift) = calibrate_cell(features, state)
+    kernel, fitted_calibration, scorecard_decision, (recent, shift) = calibrate_cell(features, state)
     evaluated = recent[1]
     scored, checked_live = shift
+    scorecard_kind = f'{kernel.name} · {scorecard_decision.version_token()}'
     previous=monitor_service.fit_baseline(features.train,state.fingerprint)
     drift=monitor_service.scan_current(previous,features.live,state.fingerprint)
     coverage=monitor_service.coverage_by_group(features.calibration,features.live)
     allocation=dispatch_service.plan_jobs(checked_live,drift.domain,capacity,mode)
-    closed=audit_service.close_batch(documents,intake,windows,allocation,state.fingerprint,kernel.name,mode)
+    closed=audit_service.close_batch(documents,intake,windows,allocation,state.fingerprint,scorecard_kind,mode)
     performance=calibration_service.performance(evaluated)
     states = dict(closed.totals.states)
     overview = [
@@ -130,6 +137,8 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     operating_rows = dispatch_service.operating_ledger(row_list)
     overtime = calibration_service.boundary_diagnostics(evaluated, 0.5)
     sector = calibration_service.sector_replay(evaluated, 0.5)
+    scorecard_summary, scorecard_rows = scorecard_service.scorecard_evidence(scorecard_decision)
+    zone_calibration_rows = scorecard_service.zone_calibration_evidence(scorecard_decision)
     operating_shift = monitor_service.shop_floor_shift(features.train, features.live)
     field_evidence = audit_service.sign_field_evidence(row_list, allocation)
     features_glance = feature_service.feature_evidence(state) + feature_service.measure_review(features)
@@ -140,10 +149,12 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         stage_at(1, f'拟合 {len(windows.train)} 条，校准 {len(windows.calibration)} 条，回放 {len(windows.replay)} 条', cohort_service.window_evidence(windows) + cohort_service.readiness_evidence(windows, as_of)),
         stage_at(2, '特征转换版本 ' + state.fingerprint, features_glance),
         stage_at(3, kernel.name, weight_rows + model_service.inspection_rows(kernel, features) + comparison_rows(scored)),
-        stage_at(4, f'{fitted_calibration.method} · {performance.status} · {performance.count} 条回放实绩', calibration_service.calibration_evidence(performance) + [overtime] + sector),
+        stage_at(4, f'{fitted_calibration.method} · {performance.status} · {performance.count} 条回放实绩 · 本班采用{scorecard_decision.selected}',
+                 calibration_service.calibration_evidence(performance) + [overtime] + sector
+                 + scorecard_summary + scorecard_rows + zone_calibration_rows),
         stage_at(5, f'{drift.status} · {len(drift.domain)} 张单据需外推判读', monitor_service.shift_evidence(drift, coverage) + operating_shift),
         stage_at(6, f'本班占用 {allocation.capacity-allocation.balance} / {allocation.capacity} 个工位单位', dispatch_service.action_evidence(allocation) + dispatch_service.operating_group(checked_live, allocation)),
-        stage_at(7, f'处置凭证 {closed.stamp} · 额度守恒', audit_service.reconciliation_evidence(closed) + field_evidence['执行业务单']),
+        stage_at(7, f'处置凭证 {closed.stamp} · {scorecard_decision.selected} · 额度守恒', audit_service.reconciliation_evidence(closed) + field_evidence['执行业务单']),
     ]
     details[6]['operating_rows'] = operating_rows
     details[6]['operating_title'] = '增项附件核对单'
@@ -162,7 +173,9 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     details[7]['records'].extend(audit_service.intervention_summary(row_list))
     overview_report = {'capacity' : capacity, 'mode': mode, 'as_of': as_of, 'sample_hash': closed.batch_hash,
               'policy_hash': closed.policy_hash, 'feature_stamp': state.fingerprint,
-              'model': kernel.name, 'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
+              'model': kernel.name, 'scorecard': scorecard_decision.selected,
+              'scorecard_decision': scorecard_service.scorecard_evidence(scorecard_decision)[0],
+              'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
               'unit': DISPLAY['unit'], 'sections': details, 'flow_counts': list(states.items()),
               'measures': {'extra_pct': ('增项金额占比', '%'),
  'revisions': ('工程量签单修订', '次'),

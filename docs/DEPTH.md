@@ -13,6 +13,7 @@ AI/ML · 传统ML · 中型
 | M3 | 造价因素 | 原始数据到特征 | `src/scopebill/scope_load/service.py` | `tests/test_scope_load.py` |
 | M4 | 增项评分 | 训练及可重复推断 | `src/scopebill/change_scorecard/service.py` | `tests/test_change_scorecard.py` |
 | M5 | 签证回放 | 回放误差及可信区间 | `src/scopebill/addendum_replay/service.py` | `tests/test_addendum_replay.py` |
+| M5b | 评分版本选定 | 两版逐区漏审、回退与换版阻断 | `src/scopebill/addendum_replay/scorecard.py` | `tests/test_scorecard_selection.py` |
 | M6 | 项目分组 | 差异定位和外推审查 | `src/scopebill/building_portfolio/service.py` | `tests/test_building_portfolio.py` |
 | M7 | 复量预算 | 硬规则与额度分配 | `src/scopebill/survey_budget/service.py` | `tests/test_survey_budget.py` |
 | M8 | 价证登记 | 单据及额度证据 | `src/scopebill/price_evidence/service.py` | `tests/test_price_evidence.py` |
@@ -30,3 +31,7 @@ AI/ML · 传统ML · 中型
 | TRAP-44 | 校准样本不足 | 分派前转人工判读并保留原因 | `src/scopebill/addendum_replay/service.py` | `tests/test_addendum_replay.py::test_empty_calibration_requires_review` |
 | TRAP-53 | 单条推断与混批 | 复用冻结参数，各条估计完全一致 | `src/scopebill/change_scorecard/service.py` | `tests/test_change_scorecard.py::test_input_batch_invariance` |
 | TRAP-54 | 特征版本与模型不配对 | 拒绝继续推断并要求重拟合 | `src/scopebill/change_scorecard/service.py` | `tests/test_change_scorecard.py::test_mismatched_model_input_version_fails` |
+| TRAP-61 | 分区校准只有单类实绩或样本不足 | 该区回退全场校准，不足覆盖两类时整版不换 | `src/scopebill/addendum_replay/scorecard.py` | `tests/test_scorecard_selection.py::test_zone_with_single_class_outcome_falls_back_to_global` |
+| TRAP-62 | 全场漏审下降但某区新增漏审 | 阻断换版，本班沿用原评分 | `src/scopebill/addendum_replay/scorecard.py` | `tests/test_scorecard_selection.py::test_site_drop_still_blocked_when_one_zone_regresses` |
+| TRAP-63 | 截止后才确认的当班实绩 | 分窗隔离，不进校准与漏审计数，选版不变 | `src/scopebill/approval_dates/service.py` | `tests/test_scorecard_selection.py::test_post_cutoff_outcome_cannot_change_scorecard_choice` |
+| TRAP-64 | 实际用版无法在凭证核对 | 策略指纹纳入评分版本，凭证标题标注 | `src/scopebill/price_evidence/service.py` | `tests/test_scorecard_selection.py::test_receipt_policy_hash_binds_selected_scorecard_version` |
